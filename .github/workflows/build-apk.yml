@@ -47,6 +47,11 @@ jobs:
           include(":app")
           EOF
 
+          cat << 'EOF' > gradle.properties
+          android.useAndroidX=true
+          android.enableJetifier=true
+          EOF
+
           cat << 'EOF' > app/build.gradle.kts
           plugins {
               id("com.android.application") version "8.5.2"
