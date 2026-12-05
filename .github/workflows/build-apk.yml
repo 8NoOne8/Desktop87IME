@@ -315,7 +315,7 @@ jobs:
 
                       list += KeySpec("TAB", "Tab", row = 2, colStart = 0f, colSpan = 1.3f, codePoint = '\t'.code)
                       listOf('q','w','e','r','t','y','u','i','o','p').forEachIndexed { i, c ->
-                          list += letter("AD0${i+1}", c, row = 2, colStart = 1.35f + i * 1.0f)
+                          list += letter("AD0${i+1}", c, row = 2, col = 1.35f + i * 1.0f)
                       }
                       list += KeySpec("LBRC", "[", shiftLabel = "{", codePoint = '['.code, row = 2, colStart = 11.35f, colSpan = 0.95f)
                       list += KeySpec("RBRC", "]", shiftLabel = "}", codePoint = ']'.code, row = 2, colStart = 12.35f, colSpan = 0.95f)
@@ -323,7 +323,7 @@ jobs:
 
                       list += KeySpec("CAPS", "Caps", row = 3, colStart = 0f, colSpan = 1.5f, isModifier = true)
                       listOf('a','s','d','f','g','h','j','k','l').forEachIndexed { i, c ->
-                          list += letter("AC0${i+1}", c, row = 3, colStart = 1.55f + i * 1.0f)
+                          list += letter("AC0${i+1}", c, row = 3, col = 1.55f + i * 1.0f)
                       }
                       list += KeySpec("SCLN", ";", shiftLabel = ":", codePoint = ';'.code, row = 3, colStart = 10.55f, colSpan = 0.95f)
                       list += KeySpec("QUOT", "'", shiftLabel = "\"", codePoint = '\''.code, row = 3, colStart = 11.55f, colSpan = 0.95f)
@@ -331,7 +331,7 @@ jobs:
 
                       list += KeySpec("LFSH", "Shift", row = 4, colStart = 0f, colSpan = 1.8f, isModifier = true)
                       listOf('z','x','c','v','b','n','m').forEachIndexed { i, c ->
-                          list += letter("AB0${i+1}", c, row = 4, colStart = 1.85f + i * 1.0f)
+                          list += letter("AB0${i+1}", c, row = 4, col = 1.85f + i * 1.0f)
                       }
                       list += KeySpec("COMM", ",", shiftLabel = "<", codePoint = ','.code, row = 4, colStart = 8.85f, colSpan = 0.95f)
                       list += KeySpec("DOT", ".", shiftLabel = ">", codePoint = '.'.code, row = 4, colStart = 9.85f, colSpan = 0.95f)
