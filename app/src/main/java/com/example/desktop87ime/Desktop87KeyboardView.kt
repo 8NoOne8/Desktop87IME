@@ -5,10 +5,14 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.os.Handler
+import android.os.Looper
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 data class KeySpec(
     val id: String,
@@ -19,7 +23,8 @@ data class KeySpec(
     val row: Int,
     val colStart: Float,
     val colSpan: Float,
-    val hitScaleX: Float = 1.0f,
+    val isLetter: Boolean = false,
+    val repeatable: Boolean = false,
     val isModifier: Boolean = false
 )
 
@@ -29,8 +34,20 @@ class Desktop87KeyboardView(
 ) : View(context) {
     private var shifted = false
     private var capsLocked = false
+    private var controlLatched = false
+    private var superLatched = false
+    private var altLatched = false
+    private var altGrLatched = false
+    private var keyboardHeightPercent = KeyboardPrefs.DEFAULT_HEIGHT_PERCENT
+    private var letterHitBoxScale = KeyboardPrefs.DEFAULT_HIT_BOX_PERCENT / 100f
+    private var keyBordersEnabled = true
+    private var hapticsEnabled = true
+    private var enterLabel = "Enter"
     private var activePointerId: Int? = null
     private var pressedKeyId: String? = null
+    private var repeatingKeyId: String? = null
+    private val repeatHandler = Handler(Looper.getMainLooper())
+    private var repeatRunnable: Runnable? = null
 
     private val backgroundPaint = Paint().apply {
         color = Color.parseColor("#090A0D")
@@ -67,10 +84,50 @@ class Desktop87KeyboardView(
     private val builtKeys = mutableListOf<BuiltKey>()
     private val specs = buildLayoutSpecs()
 
-    fun setShiftState(shiftedValue: Boolean, capsLockedValue: Boolean) {
+    fun reloadPreferences() {
+        keyboardHeightPercent = KeyboardPrefs.heightPercent(context)
+        letterHitBoxScale = KeyboardPrefs.hitBoxPercent(context) / 100f
+        keyBordersEnabled = KeyboardPrefs.keyBordersEnabled(context)
+        hapticsEnabled = KeyboardPrefs.hapticsEnabled(context)
+        requestLayout()
+        invalidate()
+    }
+
+    fun setModifierState(
+        shiftedValue: Boolean,
+        capsLockedValue: Boolean,
+        controlValue: Boolean,
+        superValue: Boolean,
+        altValue: Boolean,
+        altGrValue: Boolean
+    ) {
         shifted = shiftedValue
         capsLocked = capsLockedValue
+        controlLatched = controlValue
+        superLatched = superValue
+        altLatched = altValue
+        altGrLatched = altGrValue
         invalidate()
+    }
+
+    fun setEnterLabel(label: String) {
+        enterLabel = label
+        invalidate()
+    }
+
+    fun cancelActivePress() {
+        clearTouch()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val desiredHeight =
+            (resources.displayMetrics.heightPixels * keyboardHeightPercent / 100f).roundToInt()
+        val height = when (MeasureSpec.getMode(heightMeasureSpec)) {
+            MeasureSpec.UNSPECIFIED -> desiredHeight
+            else -> min(desiredHeight, MeasureSpec.getSize(heightMeasureSpec))
+        }.coerceAtLeast(1)
+        val width = getDefaultSize(suggestedMinimumWidth, widthMeasureSpec)
+        setMeasuredDimension(width, height)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -80,24 +137,28 @@ class Desktop87KeyboardView(
 
     private fun rebuildGeometry(w: Float, h: Float) {
         builtKeys.clear()
-        val columns = 15.5f
-        val rows = 5f
+        val columns = 23f
+        val rows = 6f
         val padding = 6f
-        val usableWidth = w - padding * 2f
-        val usableHeight = h - padding * 2f
+        val usableWidth = (w - padding * 2f).coerceAtLeast(1f)
+        val usableHeight = (h - padding * 2f).coerceAtLeast(1f)
         val unitWidth = usableWidth / columns
         val rowHeight = usableHeight / rows
         textPaint.textSize = min(rowHeight * 0.36f, 34f)
 
         for (spec in specs) {
-            val left = padding + spec.colStart * unitWidth + 3f
-            val top = padding + spec.row * rowHeight + 3f
-            val visualWidth = spec.colSpan * unitWidth - 6f
-            val keyHeight = rowHeight - 6f
+            val left = padding + spec.colStart * unitWidth + 2f
+            val top = padding + spec.row * rowHeight + 2f
+            val visualWidth = spec.colSpan * unitWidth - 4f
+            val keyHeight = rowHeight - 4f
             val visualRect = RectF(left, top, left + visualWidth, top + keyHeight)
-            val hitWidth = visualWidth * spec.hitScaleX
-            val hitRight = min(w - padding, left + hitWidth)
-            val hitRect = RectF(left, top, hitRight, top + keyHeight)
+            val hitWidth = visualWidth * if (spec.isLetter) letterHitBoxScale else 1f
+            val hitRect = RectF(
+                (visualRect.centerX() - hitWidth / 2f).coerceAtLeast(padding),
+                top,
+                (visualRect.centerX() + hitWidth / 2f).coerceAtMost(w - padding),
+                top + keyHeight
+            )
             builtKeys.add(BuiltKey(spec, visualRect, hitRect))
         }
     }
@@ -109,28 +170,32 @@ class Desktop87KeyboardView(
         val textOffset = (fontMetrics.descent + fontMetrics.ascent) / 2f
 
         for (key in builtKeys) {
-            val modifierActive = key.spec.isModifier &&
-                ((key.spec.id == "CAPS" && capsLocked) ||
-                    ((key.spec.id == "LFSH" || key.spec.id == "RTSH") && shifted))
+            val modifierActive = when (key.spec.id) {
+                "SHIFT", "SHIFT_RIGHT" -> shifted
+                "CAPS" -> capsLocked
+                "CTRL", "CTRL_RIGHT" -> controlLatched
+                "SUPER_LEFT", "SUPER_RIGHT" -> superLatched
+                "ALT" -> altLatched
+                "ALTGR" -> altGrLatched
+                else -> false
+            }
             val paint = when {
                 pressedKeyId == key.spec.id -> pressedPaint
                 modifierActive -> modifierActivePaint
                 else -> keyPaint
             }
-            canvas.drawRoundRect(key.visualRect, 12f, 12f, paint)
-            canvas.drawRoundRect(key.visualRect, 12f, 12f, borderPaint)
-
-            val effectiveShift = shifted xor capsLocked
-            val label = if (effectiveShift && key.spec.shiftLabel != null) {
-                key.spec.shiftLabel
-            } else if (effectiveShift && key.spec.codePoint != null &&
-                key.spec.codePoint.toChar().isLetter()
-            ) {
-                key.spec.codePoint.toChar().uppercaseChar().toString()
-            } else {
-                key.spec.label
+            canvas.drawRoundRect(key.visualRect, 10f, 10f, paint)
+            if (keyBordersEnabled) {
+                canvas.drawRoundRect(key.visualRect, 10f, 10f, borderPaint)
             }
 
+            val label = when {
+                key.spec.id == "ENTER" -> enterLabel
+                (shifted xor capsLocked) && key.spec.shiftLabel != null -> key.spec.shiftLabel
+                (shifted xor capsLocked) && key.spec.codePoint?.toChar()?.isLetter() == true ->
+                    key.spec.codePoint.toChar().uppercaseChar().toString()
+                else -> key.spec.label
+            }
             canvas.drawText(
                 label,
                 key.visualRect.centerX(),
@@ -144,7 +209,14 @@ class Desktop87KeyboardView(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 activePointerId = event.getPointerId(0)
-                updatePressedKey(event.getX(0), event.getY(0))
+                val hit = findKey(event.getX(0), event.getY(0))
+                pressedKeyId = hit?.spec?.id
+                if (hit?.spec?.repeatable == true) {
+                    repeatingKeyId = hit.spec.id
+                    fireKey(hit.spec)
+                    startRepeating(hit.spec)
+                }
+                invalidate()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
@@ -152,7 +224,12 @@ class Desktop87KeyboardView(
                 if (pointerId != null) {
                     val pointerIndex = event.findPointerIndex(pointerId)
                     if (pointerIndex >= 0) {
+                        val oldKeyId = pressedKeyId
                         updatePressedKey(event.getX(pointerIndex), event.getY(pointerIndex))
+                        if (pressedKeyId != oldKeyId) {
+                            stopRepeating()
+                            repeatingKeyId = null
+                        }
                     }
                 }
                 return true
@@ -163,8 +240,8 @@ class Desktop87KeyboardView(
                     val pointerIndex = event.findPointerIndex(pointerId)
                     if (pointerIndex >= 0) {
                         val hit = findKey(event.getX(pointerIndex), event.getY(pointerIndex))
-                        if (hit != null) {
-                            onKeyPress(hit.spec)
+                        if (hit != null && repeatingKeyId != hit.spec.id) {
+                            fireKey(hit.spec)
                         }
                     }
                 }
@@ -176,8 +253,7 @@ class Desktop87KeyboardView(
                 return true
             }
             MotionEvent.ACTION_POINTER_UP -> {
-                val pointerId = event.getPointerId(event.actionIndex)
-                if (pointerId == activePointerId) {
+                if (event.getPointerId(event.actionIndex) == activePointerId) {
                     clearTouch()
                 }
                 return true
@@ -186,9 +262,38 @@ class Desktop87KeyboardView(
         return super.onTouchEvent(event)
     }
 
+    override fun onDetachedFromWindow() {
+        stopRepeating()
+        super.onDetachedFromWindow()
+    }
+
+    private fun startRepeating(spec: KeySpec) {
+        stopRepeating()
+        val task = object : Runnable {
+            override fun run() {
+                if (activePointerId == null || repeatingKeyId != spec.id) return
+                fireKey(spec)
+                repeatHandler.postDelayed(this, 55L)
+            }
+        }
+        repeatRunnable = task
+        repeatHandler.postDelayed(task, 450L)
+    }
+
+    private fun stopRepeating() {
+        repeatRunnable?.let(repeatHandler::removeCallbacks)
+        repeatRunnable = null
+    }
+
+    private fun fireKey(spec: KeySpec) {
+        if (hapticsEnabled) {
+            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        }
+        onKeyPress(spec)
+    }
+
     private fun updatePressedKey(x: Float, y: Float) {
-        val hit = findKey(x, y)
-        val nextKeyId = hit?.spec?.id
+        val nextKeyId = findKey(x, y)?.spec?.id
         if (nextKeyId != pressedKeyId) {
             pressedKeyId = nextKeyId
             invalidate()
@@ -196,95 +301,134 @@ class Desktop87KeyboardView(
     }
 
     private fun findKey(x: Float, y: Float): BuiltKey? =
-        builtKeys.firstOrNull { it.hitRect.contains(x, y) }
+        builtKeys
+            .filter { it.hitRect.contains(x, y) }
+            .minByOrNull {
+                val dx = x - it.visualRect.centerX()
+                val dy = y - it.visualRect.centerY()
+                dx * dx + dy * dy
+            }
 
     private fun clearTouch() {
+        stopRepeating()
         activePointerId = null
         pressedKeyId = null
+        repeatingKeyId = null
         invalidate()
     }
 
     companion object {
-        private fun letter(
-            id: String,
-            character: Char,
-            row: Int,
-            colStart: Float
-        ) = KeySpec(
-            id = id,
+        private fun letter(character: Char, row: Int, colStart: Float) = KeySpec(
+            id = "LETTER_${character.uppercaseChar()}",
             label = character.toString(),
             shiftLabel = character.uppercaseChar().toString(),
             codePoint = character.code,
             row = row,
             colStart = colStart,
-            colSpan = 1.0f,
-            hitScaleX = 1.35f
+            colSpan = 0.96f,
+            isLetter = true
         )
 
         private fun buildLayoutSpecs(): List<KeySpec> {
             val keys = mutableListOf<KeySpec>()
-
-            keys += KeySpec("ESC", "Esc", row = 0, colStart = 0f, colSpan = 1.1f,
-                keyCode = KeyEvent.KEYCODE_ESCAPE)
-            listOf("F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12")
-                .forEachIndexed { index, label ->
-                    keys += KeySpec("FK${index + 1}", label, row = 0,
-                        colStart = 1.2f + index, colSpan = 0.95f)
-                }
-            keys += KeySpec("PRSC", "PrtSc", row = 0, colStart = 13.3f, colSpan = 1.1f)
-
-            val numbers = listOf("`~", "1!", "2@", "3#", "4$", "5%", "6^",
-                "7&", "8*", "9(", "0)", "-_", "=+")
-            numbers.forEachIndexed { index, pair ->
+            fun add(
+                id: String,
+                label: String,
+                row: Int,
+                colStart: Float,
+                colSpan: Float,
+                keyCode: Int? = null,
+                codePoint: Int? = null,
+                shiftLabel: String? = null,
+                repeatable: Boolean = false,
+                isModifier: Boolean = false
+            ) {
                 keys += KeySpec(
-                    id = "AE$index",
-                    label = pair[0].toString(),
-                    shiftLabel = pair[1].toString(),
-                    codePoint = pair[0].code,
-                    row = 1,
-                    colStart = index.toFloat(),
-                    colSpan = 0.96f
+                    id = id,
+                    label = label,
+                    shiftLabel = shiftLabel,
+                    codePoint = codePoint,
+                    keyCode = keyCode,
+                    row = row,
+                    colStart = colStart,
+                    colSpan = colSpan,
+                    repeatable = repeatable,
+                    isModifier = isModifier
                 )
             }
-            keys += KeySpec("BKSP", "Bksp", row = 1, colStart = 13.0f, colSpan = 1.5f,
-                keyCode = KeyEvent.KEYCODE_DEL)
 
-            keys += KeySpec("TAB", "Tab", row = 2, colStart = 0f, colSpan = 1.3f,
-                codePoint = '\t'.code)
-            listOf('q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p')
-                .forEachIndexed { index, character ->
-                    keys += letter("AD${index + 1}", character, 2, 1.35f + index)
-                }
-            keys += KeySpec("LBRC", "[", "{", '['.code, row = 2, colStart = 11.35f, colSpan = 0.95f)
-            keys += KeySpec("RBRC", "]", "}", ']'.code, row = 2, colStart = 12.35f, colSpan = 0.95f)
-            keys += KeySpec("BKSL", "\\", "|", '\\'.code, row = 2, colStart = 13.35f, colSpan = 1.1f)
+            add("ESC", "Esc", 0, 0f, 1.1f, KeyEvent.KEYCODE_ESCAPE)
+            (1..12).forEach { number ->
+                add(
+                    "F$number",
+                    "F$number",
+                    0,
+                    1.35f + (number - 1) * 0.9f,
+                    0.84f,
+                    KeyEvent.KEYCODE_F1 + number - 1
+                )
+            }
+            add("PRTSC", "PrtSc", 0, 12.45f, 1.35f, KeyEvent.KEYCODE_SYSRQ)
+            add("SCRLK", "ScrLk", 0, 13.9f, 1.35f, KeyEvent.KEYCODE_SCROLL_LOCK)
+            add("HIDE", "Hide", 0, 15.35f, 1.4f)
 
-            keys += KeySpec("CAPS", "Caps", row = 3, colStart = 0f, colSpan = 1.5f,
-                isModifier = true)
-            listOf('a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l')
-                .forEachIndexed { index, character ->
-                    keys += letter("AC${index + 1}", character, 3, 1.55f + index)
-                }
-            keys += KeySpec("SCLN", ";", ":", ';'.code, row = 3, colStart = 10.55f, colSpan = 0.95f)
-            keys += KeySpec("QUOT", "'", "\"", '\''.code, row = 3, colStart = 11.55f, colSpan = 0.95f)
-            keys += KeySpec("RTRN", "Enter", row = 3, colStart = 12.55f, colSpan = 1.9f,
-                keyCode = KeyEvent.KEYCODE_ENTER)
+            val numberKeys = listOf("`~", "1!", "2@", "3#", "4$", "5%", "6^", "7&", "8*", "9(", "0)", "-_", "=+")
+            numberKeys.forEachIndexed { index, pair ->
+                add(
+                    "NUMBER_$index",
+                    pair[0].toString(),
+                    1,
+                    index.toFloat(),
+                    0.96f,
+                    codePoint = pair[0].code,
+                    shiftLabel = pair[1].toString()
+                )
+            }
+            add("BKSP", "Bksp", 1, 13f, 2.7f, KeyEvent.KEYCODE_DEL, repeatable = true)
+            add("INS", "Ins", 1, 16.7f, 1.35f, KeyEvent.KEYCODE_INSERT)
+            add("HOME", "Home", 1, 18.3f, 1.35f, KeyEvent.KEYCODE_MOVE_HOME)
+            add("PGUP", "PgUp", 1, 19.9f, 1.35f, KeyEvent.KEYCODE_PAGE_UP)
 
-            keys += KeySpec("LFSH", "Shift", row = 4, colStart = 0f, colSpan = 1.8f,
-                isModifier = true)
-            listOf('z', 'x', 'c', 'v', 'b', 'n', 'm')
-                .forEachIndexed { index, character ->
-                    keys += letter("AB${index + 1}", character, 4, 1.85f + index)
-                }
-            keys += KeySpec("COMM", ",", "<", ','.code, row = 4, colStart = 8.85f, colSpan = 0.95f)
-            keys += KeySpec("DOT", ".", ">", '.'.code, row = 4, colStart = 9.85f, colSpan = 0.95f)
-            keys += KeySpec("SLSH", "/", "?", '/'.code, row = 4, colStart = 10.85f, colSpan = 0.95f)
-            keys += KeySpec("RTSH", "Shift", row = 4, colStart = 11.85f, colSpan = 1.4f,
-                isModifier = true)
-            keys += KeySpec("LEFT", "←", row = 4, colStart = 13.3f, colSpan = 0.7f,
-                keyCode = KeyEvent.KEYCODE_DPAD_LEFT)
-            keys += KeySpec("RGHT", "→", row = 4, colStart = 14.05f, colSpan = 0.7f,
-                keyCode = KeyEvent.KEYCODE_DPAD_RIGHT)
+            add("TAB", "Tab", 2, 0f, 1.4f, KeyEvent.KEYCODE_TAB)
+            "qwertyuiop".forEachIndexed { index, character ->
+                keys += letter(character, 2, 1.5f + index)
+            }
+            add("LBRC", "[", 2, 11.5f, 0.95f, codePoint = '['.code, shiftLabel = "{")
+            add("RBRC", "]", 2, 12.5f, 0.95f, codePoint = ']'.code, shiftLabel = "}")
+            add("BKSL", "\\", 2, 13.5f, 1.45f, codePoint = '\\'.code, shiftLabel = "|")
+            add("DEL", "Del", 2, 16.7f, 1.35f, KeyEvent.KEYCODE_FORWARD_DEL, repeatable = true)
+            add("END", "End", 2, 18.3f, 1.35f, KeyEvent.KEYCODE_MOVE_END)
+            add("PGDN", "PgDn", 2, 19.9f, 1.35f, KeyEvent.KEYCODE_PAGE_DOWN)
+
+            add("CAPS", "Caps", 3, 0f, 1.7f, isModifier = true)
+            "asdfghjkl".forEachIndexed { index, character ->
+                keys += letter(character, 3, 1.8f + index)
+            }
+            add("SCLN", ";", 3, 10.8f, 0.95f, codePoint = ';'.code, shiftLabel = ":")
+            add("QUOT", "'", 3, 11.8f, 0.95f, codePoint = '\''.code, shiftLabel = "\"")
+            add("ENTER", "Enter", 3, 12.8f, 2.6f, KeyEvent.KEYCODE_ENTER)
+
+            add("SHIFT", "Shift", 4, 0f, 2.1f, isModifier = true)
+            "zxcvbnm".forEachIndexed { index, character ->
+                keys += letter(character, 4, 2.1f + index)
+            }
+            add("COMM", ",", 4, 9.1f, 0.95f, codePoint = ','.code, shiftLabel = "<")
+            add("DOT", ".", 4, 10.1f, 0.95f, codePoint = '.'.code, shiftLabel = ">")
+            add("SLSH", "/", 4, 11.1f, 0.95f, codePoint = '/'.code, shiftLabel = "?")
+            add("SHIFT_RIGHT", "Shift", 4, 12.1f, 2.6f, isModifier = true)
+            add("UP", "↑", 4, 18.3f, 1.35f, KeyEvent.KEYCODE_DPAD_UP, repeatable = true)
+
+            add("CTRL", "Ctrl", 5, 0f, 1.5f, isModifier = true)
+            add("SUPER_LEFT", "Super", 5, 1.5f, 1.4f, isModifier = true)
+            add("ALT", "Alt", 5, 2.9f, 1.4f, isModifier = true)
+            add("SPACE", "Space", 5, 4.3f, 5.8f, codePoint = ' '.code)
+            add("ALTGR", "AltGr", 5, 10.1f, 1.5f, isModifier = true)
+            add("SUPER_RIGHT", "Super", 5, 11.6f, 1.5f, isModifier = true)
+            add("MENU", "Menu", 5, 13.1f, 1.4f, KeyEvent.KEYCODE_MENU)
+            add("CTRL_RIGHT", "Ctrl", 5, 14.5f, 1.5f, isModifier = true)
+            add("LEFT", "←", 5, 18.3f, 1.2f, KeyEvent.KEYCODE_DPAD_LEFT, repeatable = true)
+            add("DOWN", "↓", 5, 19.8f, 1.2f, KeyEvent.KEYCODE_DPAD_DOWN, repeatable = true)
+            add("RIGHT", "→", 5, 21.3f, 1.2f, KeyEvent.KEYCODE_DPAD_RIGHT, repeatable = true)
 
             return keys
         }

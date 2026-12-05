@@ -3,6 +3,17 @@
     <application
         android:label="Desktop87 IME"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.INPUT_METHOD_SETTINGS" />
+            </intent-filter>
+        </activity>
         <service
             android:name=".Desktop87ImeService"
             android:exported="true"
